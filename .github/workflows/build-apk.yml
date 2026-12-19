@@ -1,0 +1,139 @@
+name: Build Android APK (HC-06 APFC Monitor)
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install web dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build production web bundle (dist/)
+        run: npm run build
+
+      - name: Install Capacitor & HC-06 Bluetooth Serial plugin
+        run: |
+          npm install --no-save --legacy-peer-deps \
+            @capacitor/core@7 \
+            @capacitor/cli@7 \
+            @capacitor/android@7 \
+            cordova-plugin-bluetooth-serial@0.4.7
+
+      - name: Add Android platform (if missing)
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+
+      - name: Inject Classic Bluetooth permissions into AndroidManifest.xml
+        run: |
+          node -e '
+          const fs = require("fs");
+          const path = "android/app/src/main/AndroidManifest.xml";
+          let xml = fs.readFileSync(path, "utf8");
+          const perms = [
+            `<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />`,
+            `<uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />`,
+            `<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />`,
+            `<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />`,
+            `<uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />`,
+          ];
+          const toAdd = perms.filter((p) => !xml.includes(p.split(" ")[1]));
+          if (toAdd.length > 0) {
+            xml = xml.replace("</manifest>", "    " + toAdd.join("\n    ") + "\n</manifest>");
+            fs.writeFileSync(path, xml, "utf8");
+          }
+          console.log("AndroidManifest.xml updated with Bluetooth Classic permissions.");
+          '
+
+      - name: Add Android 12+ runtime Bluetooth permission prompt in MainActivity.java
+        run: |
+          mkdir -p android/app/src/main/java/com/apfc/monitor
+          cat << 'EOF' > android/app/src/main/java/com/apfc/monitor/MainActivity.java
+          package com.apfc.monitor;
+
+          import android.Manifest;
+          import android.content.pm.PackageManager;
+          import android.os.Build;
+          import android.os.Bundle;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+          import com.getcapacitor.BridgeActivity;
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class MainActivity extends BridgeActivity {
+              private static final int REQ_BT_PERMS = 1001;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  requestBluetoothPermissionsIfNeeded();
+              }
+
+              private void requestBluetoothPermissionsIfNeeded() {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                      List<String> needed = new ArrayList<>();
+                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
+                              != PackageManager.PERMISSION_GRANTED) {
+                          needed.add(Manifest.permission.BLUETOOTH_CONNECT);
+                      }
+                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN)
+                              != PackageManager.PERMISSION_GRANTED) {
+                          needed.add(Manifest.permission.BLUETOOTH_SCAN);
+                      }
+                      if (!needed.isEmpty()) {
+                          ActivityCompat.requestPermissions(
+                                  this,
+                                  needed.toArray(new String[0]),
+                                  REQ_BT_PERMS
+                          );
+                      }
+                  } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                              != PackageManager.PERMISSION_GRANTED) {
+                          ActivityCompat.requestPermissions(
+                                  this,
+                                  new String[]{Manifest.permission.ACCESS_FINE_LOCATION},
+                                  REQ_BT_PERMS
+                          );
+                      }
+                  }
+              }
+          }
+          EOF
+
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+
+      - name: Build Debug APK with Gradle
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: APFC-Monitor-HC06-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30

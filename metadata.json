@@ -1,0 +1,6 @@
+{
+  "name": "APFC Pulse Monitor",
+  "description": "لوحة قياس وتحليل تصحيح معامل القدرة (APFC) ومراقبة إشارات الجهد والتيار والريليهات لمشروع Arduino Uno و HC-06.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
