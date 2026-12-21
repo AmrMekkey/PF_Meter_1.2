@@ -33,6 +33,9 @@ const uint8_t WAVE_SAMPLES = 32;
 
 SoftwareSerial btSerial(BT_RX_PIN, BT_TX_PIN);
 unsigned long lastBtSend = 0;
+bool apfcEnabled = true; // Toggled remotely from app via APFC:1 / APFC:0
+char btCmdBuf[16];
+uint8_t btCmdIdx = 0;
 
 // ================= PIN & HARDWARE CONSTANTS =================
 const uint8_t PIN_V = A0;
@@ -283,7 +286,7 @@ bool acquire(Result &r) {
 
 // ================= BLUETOOTH TELEMETRY SENDER =================
 // Sends structured frame to HC-06 AND USB Serial (identical format for the app):
-// APFC,Vrms,Irms,P,S,Q,PF,phi,freq,step,cap_uF,mask,clipped,pfValid,lagging,vmin,vmax,imin,imax
+// APFC,Vrms,Irms,P,S,Q,PF,phi,freq,step,cap_uF,mask,clipped,pfValid,lagging,vmin,vmax,imin,imax,apfcEnabled
 void sendBluetoothTelemetry(
   Stream &out,
   float Vrms, float Irms, float P, float S, float Q,
@@ -309,7 +312,27 @@ void sendBluetoothTelemetry(
   out.print(r.vmin);                       out.print(',');
   out.print(r.vmax);                       out.print(',');
   out.print(r.imin);                       out.print(',');
-  out.println(r.imax);
+  out.print(r.imax);                       out.print(',');
+  out.println(apfcEnabled ? 1 : 0);
+}
+
+void checkBluetoothCommands(Stream &in) {
+  while (in.available() > 0) {
+    char c = (char)in.read();
+    if (c == '\\r') continue;
+    if (c == '\\n') {
+      btCmdBuf[btCmdIdx] = '\\0';
+      if (strcmp(btCmdBuf, "APFC:1") == 0) {
+        apfcEnabled = true;
+      } else if (strcmp(btCmdBuf, "APFC:0") == 0) {
+        apfcEnabled = false;
+        if (currentStep != 0) applyCapStep(0);
+      }
+      btCmdIdx = 0;
+    } else if (btCmdIdx < sizeof(btCmdBuf) - 1) {
+      btCmdBuf[btCmdIdx++] = c;
+    }
+  }
 }
 
 // Optional real waveform burst sampled directly from vb[] / ib[] ring buffer
@@ -360,6 +383,9 @@ void setup() {
 }
 
 void loop() {
+  checkBluetoothCommands(btSerial);
+  checkBluetoothCommands(Serial);
+
   Result r;
   if (!acquire(r) || r.vC < V_MIN_COUNTS) {
     if (currentStep != 0) applyCapStep(0);
@@ -392,7 +418,9 @@ void loop() {
   float phiAbs  = pfValid ? (acosf(constrain(fabsf(pf), 0.0f, 1.0f)) * RAD_TO_DEG) : 0.0f;
   float phiDeg  = pfValid ? (lagging ? phiAbs : -phiAbs) : 0.0f;
 
-  if (pfValid && pf > 0) {
+  if (!apfcEnabled) {
+    if (currentStep != 0) applyCapStep(0);
+  } else if (pfValid && pf > 0) {
     updateAPFC(Vrms, P, pf, r.freq, lagging);
   }
 

@@ -36,6 +36,7 @@ export function deriveMetrics(params: {
   waveI?: number[];
   waveIsReal?: boolean;
   source: ConnectionSource;
+  apfcEnabled?: boolean;
   rawLine?: string;
 }): APFCTelemetry {
   const safeFreq = params.freq > 45 && params.freq < 65 ? params.freq : 50;
@@ -128,6 +129,7 @@ export function deriveMetrics(params: {
     waveI: params.waveI,
     waveIsReal: params.waveIsReal,
     source: params.source,
+    apfcEnabled: params.apfcEnabled,
     rawLine: params.rawLine,
   };
 }
@@ -256,6 +258,8 @@ export function parseArduinoLine(
       const vmax = p.length >= 17 ? Number(p[16]) : undefined;
       const imin = p.length >= 18 ? Number(p[17]) : undefined;
       const imax = p.length >= 19 ? Number(p[18]) : undefined;
+      const apfcEnabled =
+        p.length >= 20 ? p[19] === '1' || p[19] === 'true' : undefined;
 
       if (Number.isFinite(vrms) && Number.isFinite(irms) && Number.isFinite(power)) {
         return deriveMetrics({
@@ -276,6 +280,7 @@ export function parseArduinoLine(
           vmax: Number.isFinite(vmax) ? vmax : undefined,
           imin: Number.isFinite(imin) ? imin : undefined,
           imax: Number.isFinite(imax) ? imax : undefined,
+          apfcEnabled,
           source,
           rawLine: line,
         });

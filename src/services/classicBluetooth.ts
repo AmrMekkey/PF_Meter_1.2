@@ -24,6 +24,11 @@ interface BluetoothSerialPlugin {
     failure?: (err: unknown) => void
   ) => void;
   unsubscribe: (success?: () => void, failure?: (err: unknown) => void) => void;
+  write: (
+    data: string,
+    success?: () => void,
+    failure?: (err: unknown) => void
+  ) => void;
   isConnected: (success: () => void, failure: () => void) => void;
 }
 
@@ -110,6 +115,18 @@ export async function disconnectClassicDevice(): Promise<void> {
           () => resolve()
         );
       }
+    );
+  });
+}
+
+export async function writeClassicDevice(data: string): Promise<void> {
+  const plugin = getPlugin();
+  if (!plugin) return;
+  return new Promise((resolve, reject) => {
+    plugin.write(
+      data,
+      () => resolve(),
+      (err) => reject(new Error(typeof err === 'string' ? err : 'Failed to write to HC-06'))
     );
   });
 }

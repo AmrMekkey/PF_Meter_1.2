@@ -86,6 +86,7 @@ export interface APFCTelemetry {
   waveI?: number[];
   waveIsReal?: boolean;
   source: ConnectionSource;
+  apfcEnabled?: boolean;
   rawLine?: string;
 }
 

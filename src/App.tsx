@@ -46,6 +46,7 @@ import {
   ensureBluetoothEnabled,
   listPairedClassicDevices,
   PairedBTDevice,
+  writeClassicDevice,
 } from './services/classicBluetooth';
 
 interface TrendPoint {
@@ -65,11 +66,13 @@ interface SerialPortLike {
   open: (opts: { baudRate: number }) => Promise<void>;
   close: () => Promise<void>;
   readable: ReadableStream<Uint8Array> | null;
+  writable?: WritableStream<Uint8Array> | null;
 }
 
 interface BluetoothGATTCharLike {
   startNotifications: () => Promise<BluetoothGATTCharLike>;
   addEventListener: (name: string, fn: (ev: Event) => void) => void;
+  writeValue?: (data: BufferSource) => Promise<void>;
   value?: DataView;
 }
 
@@ -141,6 +144,7 @@ export default function App() {
   const [pairedDevices, setPairedDevices] = useState<PairedBTDevice[]>([]);
   const [loadingDevices, setLoadingDevices] = useState(false);
   const [activeMac, setActiveMac] = useState<string | null>(null);
+  const [apfcEnabled, setApfcEnabled] = useState(true);
 
   const [simConfig, setSimConfig] = useState<SimulatorConfig>({
     enabled: true,
@@ -172,6 +176,8 @@ export default function App() {
   const serialPortRef = useRef<SerialPortLike | null>(null);
   const serialReaderRef = useRef<ReadableStreamDefaultReader<Uint8Array> | null>(null);
   const bleDeviceRef = useRef<BluetoothDeviceLike | null>(null);
+  const bleTxCharRef = useRef<BluetoothGATTCharLike | null>(null);
+  const lastToggleSentRef = useRef<number>(0);
   const lineBufRef = useRef<string>('');
   const lastEnergyTsRef = useRef<number>(Date.now());
 
@@ -251,6 +257,15 @@ export default function App() {
 
       const merged: APFCTelemetry = { ...next, ...attachedWave };
       setTelemetry(merged);
+
+      // Sync UI toggle switch from real hardware telemetry (skip briefly right after user toggles)
+      if (
+        merged.source !== 'simulator' &&
+        merged.apfcEnabled !== undefined &&
+        now - lastToggleSentRef.current > 1200
+      ) {
+        setApfcEnabled(merged.apfcEnabled);
+      }
 
       setHistory((prev) => [
         ...prev.slice(-59),
@@ -400,12 +415,73 @@ export default function App() {
     } catch {
       // Safe cleanup
     }
+    bleTxCharRef.current = null;
     lastWaveRef.current = null;
     setActiveMac(null);
     setHwConnected(false);
     setHwStatusText(lang === 'ar' ? 'تم فصل الاتصال بالهاردوير.' : 'Hardware disconnected.');
     setSource('simulator');
   }, [lang]);
+
+  // Send command string to active real hardware connection (HC-06 / USB Serial / BLE)
+  const sendHardwareCommand = useCallback(
+    async (cmd: string) => {
+      const payload = cmd.endsWith('\n') ? cmd : `${cmd}\n`;
+      try {
+        if (source === 'hc06') {
+          await writeClassicDevice(payload);
+        } else if (source === 'serial' && serialPortRef.current?.writable) {
+          const writer = serialPortRef.current.writable.getWriter();
+          await writer.write(new TextEncoder().encode(payload));
+          writer.releaseLock();
+        } else if (source === 'ble' && bleTxCharRef.current?.writeValue) {
+          await bleTxCharRef.current.writeValue(new TextEncoder().encode(payload));
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setHwStatusText(
+          lang === 'ar' ? `تعذر إرسال الأمر للأردوينو: ${msg}` : `Failed to send command: ${msg}`
+        );
+      }
+    },
+    [source, lang]
+  );
+
+  // Toggle Automatic Power Factor Correction ON / OFF (Simulator + Real Hardware)
+  const handleToggleAPFC = useCallback(
+    (nextEnabled: boolean) => {
+      lastToggleSentRef.current = Date.now();
+      setApfcEnabled(nextEnabled);
+      setSimConfig((prev) => ({ ...prev, autoCorrection: nextEnabled }));
+
+      if (hwConnected && (source === 'hc06' || source === 'serial' || source === 'ble')) {
+        void sendHardwareCommand(nextEnabled ? 'APFC:1' : 'APFC:0');
+      }
+
+      appendLog({
+        kind: 'connection',
+        vrms: telemetry.vrms,
+        irms: telemetry.irms,
+        p: telemetry.p,
+        q: telemetry.q,
+        s: telemetry.s,
+        pf: telemetry.pf,
+        phiDeg: telemetry.phiDeg,
+        freq: telemetry.freq,
+        step: nextEnabled ? telemetry.step : 0,
+        cap_uF: nextEnabled ? telemetry.cap_uF : 0,
+        note:
+          lang === 'ar'
+            ? nextEnabled
+              ? 'تم تفعيل تصحيح معامل القدرة (APFC ON)'
+              : 'تم إيقاف التصحيح — وضع القياس فقط (APFC OFF)'
+            : nextEnabled
+              ? 'APFC correction enabled (ON)'
+              : 'APFC correction disabled — meter only (OFF)',
+      });
+    },
+    [hwConnected, source, sendHardwareCommand, appendLog, telemetry, lang]
+  );
 
   // Native Classic Bluetooth (HC-06 SPP) — works inside Capacitor APK
   const refreshHC06Devices = useCallback(async () => {
@@ -462,9 +538,13 @@ export default function App() {
             );
           }
         );
+        setHistory([]);
+        setSessionWh(0);
+        lastWaveRef.current = null;
         setSource('hc06');
         setActiveMac(device.address);
         setHwConnected(true);
+        void writeClassicDevice(apfcEnabled ? 'APFC:1\n' : 'APFC:0\n').catch(() => {});
         setHwStatusText(
           lang === 'ar'
             ? `متصل مباشرة بـ ${device.name || 'HC-06'} (${device.address})`
@@ -498,6 +578,9 @@ export default function App() {
       const port = await nav.serial.requestPort();
       await port.open({ baudRate: 9600 });
       serialPortRef.current = port;
+      setHistory([]);
+      setSessionWh(0);
+      lastWaveRef.current = null;
       setSource('serial');
       setHwConnected(true);
       setHwStatusText(
@@ -571,6 +654,7 @@ export default function App() {
         char = await svc.getCharacteristic('6e400003-b5a3-f393-e0a9-e50e24dcca9e');
       }
 
+      bleTxCharRef.current = char;
       const decoder = new TextDecoder();
       await char.startNotifications();
       char.addEventListener('characteristicvaluechanged', (ev: Event) => {
@@ -580,6 +664,9 @@ export default function App() {
         }
       });
 
+      setHistory([]);
+      setSessionWh(0);
+      lastWaveRef.current = null;
       setSource('ble');
       setHwConnected(true);
       setHwStatusText(
@@ -783,6 +870,64 @@ export default function App() {
         {/* ==================== TAB: DASHBOARD ==================== */}
         {activeTab === 'dashboard' && (
           <div className="space-y-5">
+            {/* APFC Mode Toggle Bar */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D131F] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {lang === 'ar'
+                    ? 'تصحيح معامل القدرة التلقائي (APFC)'
+                    : 'Automatic Power Factor Correction (APFC)'}
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {apfcEnabled
+                    ? lang === 'ar'
+                      ? 'الوضع الحالي: قياس + تشغيل مراحل المكثفات تلقائياً للوصول إلى PF 0.97'
+                      : 'Active: Measuring + auto-switching capacitor stages toward PF 0.97'
+                    : lang === 'ar'
+                      ? 'الوضع الحالي: قياس فقط بدون تصحيح (جميع المكثفات مفصولة — Step 0)'
+                      : 'Active: Meter-only mode without correction (all capacitors OFF)'}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={apfcEnabled}
+                onClick={() => handleToggleAPFC(!apfcEnabled)}
+                className="inline-flex items-center gap-3 min-h-[42px] px-2 rounded-lg cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60"
+              >
+                <span
+                  className={`text-xs font-semibold whitespace-nowrap ${
+                    apfcEnabled
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {apfcEnabled
+                    ? lang === 'ar'
+                      ? 'مفعّل (ON)'
+                      : 'ON'
+                    : lang === 'ar'
+                      ? 'متوقف (OFF)'
+                      : 'OFF'}
+                </span>
+                <span
+                  dir="ltr"
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                    apfcEnabled
+                      ? 'bg-emerald-600'
+                      : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                      apfcEnabled ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </span>
+              </button>
+            </div>
+
             {/* 4-Column Primary KPI Strip */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
               {/* Vrms */}
@@ -1031,7 +1176,12 @@ export default function App() {
             </div>
 
             {/* Capacitor Bank & Relays */}
-            <CapacitorBankPanel telemetry={telemetry} lang={lang} />
+            <CapacitorBankPanel
+              telemetry={telemetry}
+              lang={lang}
+              apfcEnabled={apfcEnabled}
+              onToggleAPFC={handleToggleAPFC}
+            />
 
             {/* Raw ADC Diagnostics */}
             <ADCDiagnostics telemetry={telemetry} lang={lang} />
@@ -1103,7 +1253,12 @@ export default function App() {
             loadingDevices={loadingDevices}
             activeMac={activeMac}
             simConfig={simConfig}
-            onUpdateSim={(patch) => setSimConfig((prev) => ({ ...prev, ...patch }))}
+            onUpdateSim={(patch) => {
+              if (patch.autoCorrection !== undefined) {
+                handleToggleAPFC(patch.autoCorrection);
+              }
+              setSimConfig((prev) => ({ ...prev, ...patch }));
+            }}
             onSelectSource={(src) => {
               if (src === 'simulator' && hwConnected) {
                 void disconnectHardware();

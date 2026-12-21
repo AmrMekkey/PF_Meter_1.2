@@ -4,16 +4,23 @@ import { APFCTelemetry, CAP_TABLE, Lang, RELAY_CAPS } from '../types/apfc';
 interface CapacitorBankPanelProps {
   telemetry: APFCTelemetry;
   lang: Lang;
+  apfcEnabled: boolean;
+  onToggleAPFC: (next: boolean) => void;
 }
 
-export const CapacitorBankPanel: React.FC<CapacitorBankPanelProps> = ({ telemetry, lang }) => {
+export const CapacitorBankPanel: React.FC<CapacitorBankPanelProps> = ({
+  telemetry,
+  lang,
+  apfcEnabled,
+  onToggleAPFC,
+}) => {
   const { step, cap_uF, mask, activeRelayCount, qCapVAR, qNeededVAR, uncompPF, pf, pfValid } = telemetry;
   const binaryStr = '0b' + (mask & 0b1111).toString(2).padStart(4, '0');
   const currentSpec = CAP_TABLE[step] ?? CAP_TABLE[0];
 
   return (
     <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D131F] overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-200/80 dark:border-slate-800/80">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-slate-200/80 dark:border-slate-800/80">
         <div>
           <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
             {lang === 'ar'
@@ -21,22 +28,60 @@ export const CapacitorBankPanel: React.FC<CapacitorBankPanelProps> = ({ telemetr
               : 'Capacitor Bank & Relays (Active LOW)'}
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            {step === 0
+            {!apfcEnabled
               ? lang === 'ar'
-                ? 'لم يتم تشغيل أي مرحلة مكثفات حالياً (Step 0 — الكل OFF)'
-                : 'No capacitor stages active (Step 0 — All OFF)'
-              : lang === 'ar'
-                ? `المرحلة النشطة: Step ${step} (${currentSpec.label}) · ${activeRelayCount} ريليه شغّال`
-                : `Active: Step ${step} (${currentSpec.label}) · ${activeRelayCount} relays ON`}
+                ? 'التصحيح متوقف (وضع القياس فقط) — جميع المكثفات مفصولة'
+                : 'Correction disabled (meter-only mode) — all capacitors OFF'
+              : step === 0
+                ? lang === 'ar'
+                  ? 'لم يتم تشغيل أي مرحلة مكثفات حالياً (Step 0 — الكل OFF)'
+                  : 'No capacitor stages active (Step 0 — All OFF)'
+                : lang === 'ar'
+                  ? `المرحلة النشطة: Step ${step} (${currentSpec.label}) · ${activeRelayCount} ريليه شغّال`
+                  : `Active: Step ${step} (${currentSpec.label}) · ${activeRelayCount} relays ON`}
           </p>
         </div>
 
-        <div className="flex items-center gap-3 text-xs telemetry-num">
-          <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-            {cap_uF.toFixed(1)} µF
-          </span>
-          <span className="text-slate-400">·</span>
-          <span className="text-slate-500 dark:text-slate-400">{binaryStr}</span>
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="flex items-center gap-2 text-xs telemetry-num">
+            <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+              {cap_uF.toFixed(1)} µF
+            </span>
+            <span className="text-slate-400">·</span>
+            <span className="text-slate-500 dark:text-slate-400">{binaryStr}</span>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={apfcEnabled}
+            onClick={() => onToggleAPFC(!apfcEnabled)}
+            className="inline-flex items-center gap-2.5 min-h-[38px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 rounded-lg px-1"
+          >
+            <span className="text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap">
+              {apfcEnabled
+                ? lang === 'ar'
+                  ? 'تصحيح PF مفعّل'
+                  : 'APFC On'
+                : lang === 'ar'
+                  ? 'قياس فقط'
+                  : 'APFC Off'}
+            </span>
+            <span
+              dir="ltr"
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                apfcEnabled
+                  ? 'bg-emerald-600'
+                  : 'bg-slate-300 dark:bg-slate-700'
+              }`}
+            >
+              <span
+                className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                  apfcEnabled ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </span>
+          </button>
         </div>
       </div>
 
