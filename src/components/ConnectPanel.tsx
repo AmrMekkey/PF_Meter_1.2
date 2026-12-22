@@ -1,19 +1,23 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Bluetooth,
   BluetoothConnected,
   Cable,
   Cpu,
   Info,
+  Loader2,
   Play,
   RefreshCw,
+  Search,
   Send,
+  Settings,
   Sliders,
   Square,
 } from 'lucide-react';
 import { ConnectionSource, Lang, SimulatorConfig } from '../types/apfc';
 import { SIM_PRESETS } from '../utils/apfcSimulator';
 import {
+  BTStatusInfo,
   isClassicBluetoothAvailable,
   PairedBTDevice,
 } from '../services/classicBluetooth';
@@ -23,13 +27,19 @@ interface ConnectPanelProps {
   source: ConnectionSource;
   hwConnected: boolean;
   hwStatusText: string;
+  btStatus: BTStatusInfo | null;
   pairedDevices: PairedBTDevice[];
   loadingDevices: boolean;
+  scanningBT: boolean;
   activeMac: string | null;
+  connectingMac: string | null;
   simConfig: SimulatorConfig;
   onUpdateSim: (patch: Partial<SimulatorConfig>) => void;
   onSelectSource: (src: ConnectionSource) => void;
   onRefreshHC06: () => Promise<void>;
+  onScanHC06: () => Promise<void>;
+  onStopScanHC06: () => Promise<void>;
+  onOpenBTSettings: () => Promise<void>;
   onConnectHC06: (device: PairedBTDevice) => Promise<void>;
   onConnectSerial: () => Promise<void>;
   onConnectBLE: () => Promise<void>;
@@ -42,13 +52,19 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
   source,
   hwConnected,
   hwStatusText,
+  btStatus,
   pairedDevices,
   loadingDevices,
+  scanningBT,
   activeMac,
+  connectingMac,
   simConfig,
   onUpdateSim,
   onSelectSource,
   onRefreshHC06,
+  onScanHC06,
+  onStopScanHC06,
+  onOpenBTSettings,
   onConnectHC06,
   onConnectSerial,
   onConnectBLE,
@@ -56,11 +72,25 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
   onInjectManualLine,
 }) => {
   const [manualText, setManualText] = useState(
-    'APFC,229.4,0.214,26.8,49.1,41.1,0.546,56.9,50.02,0,0.0,0,0,1,1,398,626,478,546'
+    'APFC,229.4,0.214,26.8,49.1,41.1,0.546,56.9,50.02,0,0.0,0,0,1,1,398,626,478,546,1'
   );
   const [manualFeedback, setManualFeedback] = useState<string | null>(null);
+  const [hc06Native, setHc06Native] = useState(() => isClassicBluetoothAvailable());
 
-  const hc06Native = isClassicBluetoothAvailable();
+  // Re-detect native Capacitor/Cordova Bluetooth bridge on mount & focus
+  useEffect(() => {
+    const check = () => setHc06Native(isClassicBluetoothAvailable());
+    check();
+    window.addEventListener('deviceready', check);
+    window.addEventListener('focus', check);
+    const timer = window.setTimeout(check, 600);
+    return () => {
+      window.removeEventListener('deviceready', check);
+      window.removeEventListener('focus', check);
+      window.clearTimeout(timer);
+    };
+  }, []);
+
   const serialSupported = typeof navigator !== 'undefined' && 'serial' in navigator;
   const bleSupported = typeof navigator !== 'undefined' && 'bluetooth' in navigator;
 
@@ -79,60 +109,137 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Primary Card: HC-06 Classic Bluetooth (Active inside APK via Capacitor) */}
+      {/* Primary Card: HC-06 Classic Bluetooth (Active inside APK via native APFCBluetoothPlugin) */}
       <div className="rounded-xl border border-emerald-500/35 bg-white dark:bg-[#0D131F] p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2.5">
-              {hwConnected && source === 'hc06' ? (
-                <BluetoothConnected className="w-5 h-5 text-emerald-500 shrink-0" />
-              ) : (
-                <Bluetooth className="w-5 h-5 text-emerald-500 shrink-0" />
-              )}
-              <h3 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100">
-                {lang === 'ar'
-                  ? 'بلوتوث HC-06 مباشر (Classic SPP — داخل الـ APK)'
-                  : 'HC-06 Classic Bluetooth (SPP — Native APK)'}
-              </h3>
+        <div className="flex flex-col gap-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2.5">
+                {hwConnected && source === 'hc06' ? (
+                  <BluetoothConnected className="w-5 h-5 text-emerald-500 shrink-0" />
+                ) : (
+                  <Bluetooth className="w-5 h-5 text-emerald-500 shrink-0" />
+                )}
+                <h3 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100">
+                  {lang === 'ar'
+                    ? 'بلوتوث HC-06 مباشر (Classic SPP)'
+                    : 'HC-06 Classic Bluetooth (SPP)'}
+                </h3>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                {hc06Native
+                  ? lang === 'ar'
+                    ? 'اضغط "الأجهزة المقترنة" لعرض HC-06، أو "بحث عن أجهزة قريبة" لاكتشافه لأول مرة. لو مش ظاهر اعمل Pair من إعدادات البلوتوث (الرقم السري: 1234 أو 0000).'
+                    : 'Tap "Paired Devices" to list HC-06, or "Scan Nearby" to discover unpaired modules. Pair in Android Bluetooth Settings if needed (PIN: 1234 or 0000).'
+                  : lang === 'ar'
+                    ? 'أنت فاتح التطبيق من المتصفح الآن — الاتصال المباشر بـ HC-06 يشتغل جوه الـ APK المبني عبر GitHub Actions (تم ترقيته إلى Native Java Plugin بدون اعتماد على Cordova القديم).'
+                    : 'You are viewing in a browser — direct HC-06 Classic SPP activates inside the Android APK built via GitHub Actions (powered by a native Java Capacitor plugin).'}
+              </p>
             </div>
-            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              {hc06Native
-                ? lang === 'ar'
-                  ? 'اعمل Pair الأول مع HC-06 من إعدادات بلوتوث الموبايل (الرقم السري غالباً 1234 أو 0000)، وبعدها اضغط "تحديث القائمة" واضغط على HC-06.'
-                  : 'Pair your HC-06 in Android Bluetooth settings first (PIN: 1234 or 0000), then refresh the list and tap HC-06.'
-                : lang === 'ar'
-                  ? 'القسم ده مبرمج وجاهز للعمل تلقائياً بمجرد تحويل المشروع إلى APK عبر GitHub Workflow المرفق (.github/workflows/build-apk.yml).'
-                  : 'Pre-wired and ready — activates automatically inside the Android APK built by .github/workflows/build-apk.yml.'}
-            </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Native BT Diagnostics Line */}
+          {hc06Native && btStatus && (
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+              <span className={btStatus.enabled ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-amber-600 dark:text-amber-400 font-medium'}>
+                {btStatus.enabled
+                  ? lang === 'ar'
+                    ? 'البلوتوث: شغّال'
+                    : 'Bluetooth: ON'
+                  : lang === 'ar'
+                    ? 'البلوتوث: مطفأ'
+                    : 'Bluetooth: OFF'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className={btStatus.hasPermissions ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-rose-600 dark:text-rose-400 font-medium'}>
+                {btStatus.hasPermissions
+                  ? lang === 'ar'
+                    ? 'الصلاحيات: متاحة'
+                    : 'Permissions: Granted'
+                  : lang === 'ar'
+                    ? 'الصلاحيات: مطلوبة'
+                    : 'Permissions: Required'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {btStatus.mode === 'native' ? 'Native SPP' : 'Cordova SPP'}
+              </span>
+            </div>
+          )}
+
+          {/* Action Buttons */}
+          <div className="flex flex-wrap items-center gap-2">
             {hwConnected && source === 'hc06' ? (
               <button
                 onClick={onDisconnectHW}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium transition-colors whitespace-nowrap min-h-[40px]"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium transition-colors whitespace-nowrap min-h-[42px]"
               >
                 <Square className="w-3.5 h-3.5" />
                 {lang === 'ar' ? 'قطع الاتصال' : 'Disconnect'}
               </button>
             ) : (
-              <button
-                onClick={onRefreshHC06}
-                disabled={!hc06Native || loadingDevices}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-medium transition-colors whitespace-nowrap min-h-[40px]"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loadingDevices ? 'animate-spin' : ''}`} />
-                {lang === 'ar' ? 'عرض الأجهزة المقترنة' : 'List Paired Devices'}
-              </button>
+              <>
+                <button
+                  onClick={onRefreshHC06}
+                  disabled={loadingDevices}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-medium transition-colors whitespace-nowrap min-h-[42px]"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingDevices ? 'animate-spin' : ''}`} />
+                  {lang === 'ar' ? 'الأجهزة المقترنة' : 'Paired Devices'}
+                </button>
+
+                {hc06Native && (
+                  <>
+                    <button
+                      onClick={scanningBT ? onStopScanHC06 : onScanHC06}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap min-h-[42px] ${
+                        scanningBT
+                          ? 'border-amber-500 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                          : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {scanningBT ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Search className="w-3.5 h-3.5" />
+                      )}
+                      {scanningBT
+                        ? lang === 'ar'
+                          ? 'إيقاف البحث'
+                          : 'Stop Scan'
+                        : lang === 'ar'
+                          ? 'بحث عن أجهزة قريبة'
+                          : 'Scan Nearby'}
+                    </button>
+
+                    <button
+                      onClick={onOpenBTSettings}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap min-h-[42px]"
+                    >
+                      <Settings className="w-3.5 h-3.5" />
+                      {lang === 'ar' ? 'إعدادات البلوتوث' : 'BT Settings'}
+                    </button>
+                  </>
+                )}
+              </>
             )}
           </div>
         </div>
 
-        {/* Paired Devices List (when running in APK) */}
-        {hc06Native && pairedDevices.length > 0 && (
+        {/* Inline Live Status / Error Feedback (right inside HC-06 card so always visible!) */}
+        {hwStatusText && (
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 px-3.5 py-2.5 text-xs text-slate-700 dark:text-slate-200 flex items-start gap-2">
+            <Cpu className="w-4 h-4 text-cyan-500 shrink-0 mt-0.5" />
+            <span className="leading-relaxed">{hwStatusText}</span>
+          </div>
+        )}
+
+        {/* Paired & Discovered Devices List */}
+        {pairedDevices.length > 0 && (
           <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80 border-t border-slate-200/80 dark:border-slate-800/80 pt-2">
             {pairedDevices.map((dev) => {
               const isCurrent = hwConnected && source === 'hc06' && activeMac === dev.address;
+              const isConnectingThis = connectingMac === dev.address;
               return (
                 <div
                   key={dev.address}
@@ -142,25 +249,43 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
                     <div className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
                       {dev.name || 'Bluetooth Device'}
                     </div>
-                    <div className="text-[11px] font-mono text-slate-500" dir="ltr">
-                      {dev.address}
+                    <div className="text-[11px] text-slate-500 flex items-center gap-2">
+                      <span className="font-mono" dir="ltr">
+                        {dev.address}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        {dev.paired
+                          ? lang === 'ar'
+                            ? 'مقترن'
+                            : 'Paired'
+                          : lang === 'ar'
+                            ? 'مكتشف'
+                            : 'Found'}
+                      </span>
                     </div>
                   </div>
                   <button
                     onClick={() => (isCurrent ? onDisconnectHW() : onConnectHC06(dev))}
-                    className={`px-3.5 py-2 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 min-h-[38px] transition-colors ${
+                    disabled={isConnectingThis}
+                    className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 min-h-[40px] transition-colors disabled:opacity-60 ${
                       isCurrent
                         ? 'bg-rose-600 hover:bg-rose-700 text-white'
                         : 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:opacity-90'
                     }`}
                   >
+                    {isConnectingThis && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                     {isCurrent
                       ? lang === 'ar'
                         ? 'فصل'
                         : 'Disconnect'
-                      : lang === 'ar'
-                        ? 'اتصال'
-                        : 'Connect'}
+                      : isConnectingThis
+                        ? lang === 'ar'
+                          ? 'جارٍ الاتصال...'
+                          : 'Connecting...'
+                        : lang === 'ar'
+                          ? 'اتصال'
+                          : 'Connect'}
                   </button>
                 </div>
               );
@@ -168,13 +293,13 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
           </div>
         )}
 
-        {!hc06Native && (
+        {!hc06Native && !hwStatusText && (
           <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300">
             <Info className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
             <span>
               {lang === 'ar'
-                ? 'تم تجهيز capacitor.config.json و .github/workflows/build-apk.yml و arduino/APFC_HC06_Final.ino و APK_BUILD_GUIDE.md — ارفع المشروع على GitHub وهيبني لك ملف app-debug.apk جاهز تلقائياً.'
-                : 'Ready to build: capacitor.config.json, .github/workflows/build-apk.yml, arduino/APFC_HC06_Final.ino, and APK_BUILD_GUIDE.md are all included in the repository.'}
+                ? 'تمت ترقية اتصال HC-06 إلى Native Android Java Plugin (android-native/APFCBluetoothPlugin.java). ارفع التعديلات على GitHub ونزّل الـ APK الجديد، وسيظهر لك HC-06 تلقائياً أول ما تفتح تاب الاتصال.'
+                : 'HC-06 now uses a native Android Java plugin (android-native/APFCBluetoothPlugin.java). Push to GitHub and install the updated APK for instant pairing and connection.'}
             </span>
           </div>
         )}
@@ -275,13 +400,6 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
         </div>
       </div>
 
-      {hwStatusText && (
-        <div className="text-xs text-slate-600 dark:text-slate-300 px-1 flex items-center gap-2">
-          <Cpu className="w-4 h-4 text-slate-400 shrink-0" />
-          <span>{hwStatusText}</span>
-        </div>
-      )}
-
       {/* Manual Serial / HC-06 Terminal Packet Tester */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D131F] p-5 space-y-3">
         <div>
@@ -304,7 +422,7 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
             value={manualText}
             onChange={(e) => setManualText(e.target.value)}
             className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500/50"
-            placeholder="APFC,230.0,0.200,23.0,46.0,39.8,0.500,60.0,50.00,0,0.0,0,0,1,1,400,624,480,544"
+            placeholder="APFC,230.0,0.200,23.0,46.0,39.8,0.500,60.0,50.00,0,0.0,0,0,1,1,400,624,480,544,1"
           />
           <button
             onClick={handleInject}

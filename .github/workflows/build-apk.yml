@@ -30,13 +30,12 @@ jobs:
       - name: Build production web bundle (dist/)
         run: npm run build
 
-      - name: Install Capacitor & HC-06 Bluetooth Serial plugin
+      - name: Install Capacitor 7 core & Android
         run: |
           npm install --no-save --legacy-peer-deps \
             @capacitor/core@7 \
             @capacitor/cli@7 \
-            @capacitor/android@7 \
-            cordova-plugin-bluetooth-serial@0.4.7
+            @capacitor/android@7
 
       - name: Add Android platform (if missing)
         run: |
@@ -53,6 +52,7 @@ jobs:
           const perms = [
             `<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />`,
             `<uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />`,
+            `<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="30" />`,
             `<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />`,
             `<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />`,
             `<uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />`,
@@ -65,62 +65,12 @@ jobs:
           console.log("AndroidManifest.xml updated with Bluetooth Classic permissions.");
           '
 
-      - name: Add Android 12+ runtime Bluetooth permission prompt in MainActivity.java
+      - name: Copy native APFCBluetoothPlugin & MainActivity into Android project
         run: |
           mkdir -p android/app/src/main/java/com/apfc/monitor
-          cat << 'EOF' > android/app/src/main/java/com/apfc/monitor/MainActivity.java
-          package com.apfc.monitor;
-
-          import android.Manifest;
-          import android.content.pm.PackageManager;
-          import android.os.Build;
-          import android.os.Bundle;
-          import androidx.core.app.ActivityCompat;
-          import androidx.core.content.ContextCompat;
-          import com.getcapacitor.BridgeActivity;
-          import java.util.ArrayList;
-          import java.util.List;
-
-          public class MainActivity extends BridgeActivity {
-              private static final int REQ_BT_PERMS = 1001;
-
-              @Override
-              protected void onCreate(Bundle savedInstanceState) {
-                  super.onCreate(savedInstanceState);
-                  requestBluetoothPermissionsIfNeeded();
-              }
-
-              private void requestBluetoothPermissionsIfNeeded() {
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                      List<String> needed = new ArrayList<>();
-                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
-                              != PackageManager.PERMISSION_GRANTED) {
-                          needed.add(Manifest.permission.BLUETOOTH_CONNECT);
-                      }
-                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN)
-                              != PackageManager.PERMISSION_GRANTED) {
-                          needed.add(Manifest.permission.BLUETOOTH_SCAN);
-                      }
-                      if (!needed.isEmpty()) {
-                          ActivityCompat.requestPermissions(
-                                  this,
-                                  needed.toArray(new String[0]),
-                                  REQ_BT_PERMS
-                          );
-                      }
-                  } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
-                              != PackageManager.PERMISSION_GRANTED) {
-                          ActivityCompat.requestPermissions(
-                                  this,
-                                  new String[]{Manifest.permission.ACCESS_FINE_LOCATION},
-                                  REQ_BT_PERMS
-                          );
-                      }
-                  }
-              }
-          }
-          EOF
+          cp android-native/APFCBluetoothPlugin.java android/app/src/main/java/com/apfc/monitor/APFCBluetoothPlugin.java
+          cp android-native/MainActivity.java android/app/src/main/java/com/apfc/monitor/MainActivity.java
+          ls -la android/app/src/main/java/com/apfc/monitor
 
       - name: Sync Capacitor Android project
         run: npx cap sync android

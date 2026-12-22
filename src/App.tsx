@@ -41,11 +41,17 @@ import { ArduinoCodeView } from './components/ArduinoCodeView';
 import { EventLogView } from './components/EventLogView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import {
+  BTStatusInfo,
   connectClassicDevice,
   disconnectClassicDevice,
   ensureBluetoothEnabled,
+  getBluetoothStatus,
+  isClassicBluetoothAvailable,
   listPairedClassicDevices,
+  openAndroidBluetoothSettings,
   PairedBTDevice,
+  requestBluetoothPermissions,
+  startClassicBluetoothScan,
   writeClassicDevice,
 } from './services/classicBluetooth';
 
@@ -143,8 +149,12 @@ export default function App() {
   const [hwStatusText, setHwStatusText] = useState('');
   const [pairedDevices, setPairedDevices] = useState<PairedBTDevice[]>([]);
   const [loadingDevices, setLoadingDevices] = useState(false);
+  const [scanningBT, setScanningBT] = useState(false);
+  const [btStatus, setBtStatus] = useState<BTStatusInfo | null>(null);
   const [activeMac, setActiveMac] = useState<string | null>(null);
+  const [connectingMac, setConnectingMac] = useState<string | null>(null);
   const [apfcEnabled, setApfcEnabled] = useState(true);
+  const stopScanRef = useRef<(() => Promise<void>) | null>(null);
 
   const [simConfig, setSimConfig] = useState<SimulatorConfig>({
     enabled: true,
@@ -483,29 +493,78 @@ export default function App() {
     [hwConnected, source, sendHardwareCommand, appendLog, telemetry, lang]
   );
 
+  const stopHC06Scan = useCallback(async () => {
+    if (stopScanRef.current) {
+      await stopScanRef.current();
+      stopScanRef.current = null;
+    }
+    setScanningBT(false);
+  }, []);
+
+  const openBTSettings = useCallback(async () => {
+    const opened = await openAndroidBluetoothSettings();
+    if (!opened) {
+      setHwStatusText(
+        lang === 'ar'
+          ? 'افتح إعدادات البلوتوث يدوياً من موبايلك واعمل Pair مع HC-06 (الرقم السري 1234 أو 0000).'
+          : 'Open Android Bluetooth Settings manually and pair HC-06 (PIN: 1234 or 0000).'
+      );
+    }
+  }, [lang]);
+
   // Native Classic Bluetooth (HC-06 SPP) — works inside Capacitor APK
   const refreshHC06Devices = useCallback(async () => {
+    if (!isClassicBluetoothAvailable()) {
+      setHwStatusText(
+        lang === 'ar'
+          ? 'البلوتوث المباشر لـ HC-06 يشتغل جوه الـ APK فقط (مش جوه المتصفح). نزّل الـ APK الجديد من GitHub Actions بعد رفع التعديلات.'
+          : 'Direct HC-06 Classic Bluetooth works inside the Android APK (not inside a browser). Download the updated APK from GitHub Actions.'
+      );
+      return;
+    }
     setLoadingDevices(true);
     try {
-      const enabled = await ensureBluetoothEnabled();
-      if (!enabled) {
-        setHwStatusText(
-          lang === 'ar'
-            ? 'يرجى تشغيل البلوتوث والموافقة على صلاحيات Bluetooth في الموبايل.'
-            : 'Please turn on Bluetooth and grant Bluetooth permissions.'
-        );
-        return;
+      let status = await getBluetoothStatus();
+      setBtStatus(status);
+
+      if (!status.hasPermissions) {
+        const granted = await requestBluetoothPermissions();
+        if (!granted) {
+          setHwStatusText(
+            lang === 'ar'
+              ? 'اسمح بصلاحية "الأجهزة القريبة / Nearby Devices" اللي ظهرت لك، وبعدها اضغط "الأجهزة المقترنة" تاني.'
+              : 'Please allow Nearby Devices / Bluetooth permission, then tap Paired Devices again.'
+          );
+          return;
+        }
+        status = await getBluetoothStatus();
+        setBtStatus(status);
       }
+
+      if (!status.enabled) {
+        const enabled = await ensureBluetoothEnabled();
+        status = await getBluetoothStatus();
+        setBtStatus(status);
+        if (!enabled && !status.enabled) {
+          setHwStatusText(
+            lang === 'ar'
+              ? 'البلوتوث مقفول على الموبايل — شغّله واضغط "الأجهزة المقترنة" تاني.'
+              : 'Bluetooth is turned OFF — turn it on and tap Paired Devices again.'
+          );
+          return;
+        }
+      }
+
       const list = await listPairedClassicDevices();
       setPairedDevices(list);
       setHwStatusText(
         list.length > 0
           ? lang === 'ar'
-            ? `تم العثور على ${list.length} جهاز مقترن — اضغط على HC-06 للاتصال.`
-            : `Found ${list.length} paired device(s) — tap HC-06 to connect.`
+            ? `تم العثور على ${list.length} جهاز مقترن — اضغط "اتصال" جنب HC-06.`
+            : `Found ${list.length} paired device(s) — tap Connect next to HC-06.`
           : lang === 'ar'
-            ? 'لا توجد أجهزة مقترنة. اعمل Pair مع HC-06 من إعدادات الموبايل الأول (PIN: 1234).'
-            : 'No paired devices found. Pair HC-06 in Android Bluetooth settings first (PIN: 1234).'
+            ? 'لا توجد أجهزة مقترنة بعد. اضغط "بحث عن أجهزة قريبة" أو "إعدادات البلوتوث" واعمل Pair مع HC-06 (PIN: 1234).'
+            : 'No paired devices yet. Tap "Scan Nearby" or "BT Settings" to pair HC-06 (PIN: 1234).'
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -515,10 +574,77 @@ export default function App() {
     }
   }, [lang]);
 
+  const scanHC06Devices = useCallback(async () => {
+    if (!isClassicBluetoothAvailable()) {
+      await refreshHC06Devices();
+      return;
+    }
+    try {
+      await stopHC06Scan();
+      let status = await getBluetoothStatus();
+      setBtStatus(status);
+      if (!status.hasPermissions) {
+        await requestBluetoothPermissions();
+        setHwStatusText(
+          lang === 'ar'
+            ? 'اسمح بصلاحية الأجهزة القريبة / Bluetooth، وبعدها اضغط بحث مرة أخرى.'
+            : 'Grant Bluetooth permission, then tap Scan again.'
+        );
+        return;
+      }
+      if (!status.enabled) {
+        await ensureBluetoothEnabled();
+        setHwStatusText(
+          lang === 'ar' ? 'شغّل البلوتوث الأول ثم اضغط بحث.' : 'Turn on Bluetooth first, then scan.'
+        );
+        return;
+      }
+
+      setScanningBT(true);
+      setHwStatusText(
+        lang === 'ar'
+          ? 'جارٍ البحث عن أجهزة البلوتوث القريبة (مثل HC-06)...'
+          : 'Scanning for nearby Bluetooth devices (e.g. HC-06)...'
+      );
+
+      stopScanRef.current = await startClassicBluetoothScan(
+        (found) => {
+          setPairedDevices((prev) => {
+            const exists = prev.some((d) => d.address === found.address);
+            if (exists) return prev;
+            return [...prev, found];
+          });
+        },
+        () => {
+          setScanningBT(false);
+          stopScanRef.current = null;
+        }
+      );
+    } catch (err) {
+      setScanningBT(false);
+      const msg = err instanceof Error ? err.message : String(err);
+      setHwStatusText(
+        lang === 'ar' ? `تعذر البحث: ${msg}` : `Scan failed: ${msg}`
+      );
+    }
+  }, [lang, refreshHC06Devices, stopHC06Scan]);
+
+  // Auto-load paired devices when entering Connect tab inside the APK
+  useEffect(() => {
+    if (activeTab === 'connect' && isClassicBluetoothAvailable() && !hwConnected) {
+      void refreshHC06Devices();
+    }
+    if (activeTab !== 'connect') {
+      void stopHC06Scan();
+    }
+  }, [activeTab, hwConnected, refreshHC06Devices, stopHC06Scan]);
+
   const connectHC06Device = useCallback(
     async (device: PairedBTDevice) => {
       try {
+        await stopHC06Scan();
         await disconnectHardware();
+        setConnectingMac(device.address);
         setHwStatusText(
           lang === 'ar'
             ? `جارٍ الاتصال بـ ${device.name || device.address}...`
@@ -529,35 +655,45 @@ export default function App() {
           (line) => {
             handleIncomingLine(line, 'hc06');
           },
-          () => {
-            setHwConnected(false);
-            setActiveMac(null);
-            setSource('simulator');
-            setHwStatusText(
-              lang === 'ar' ? 'انقطع اتصال HC-06.' : 'HC-06 connection lost.'
-            );
+          (ev) => {
+            if (ev.state === 'connected') {
+              setConnectingMac(null);
+              setHistory([]);
+              setSessionWh(0);
+              lastWaveRef.current = null;
+              setSource('hc06');
+              setActiveMac(device.address);
+              setHwConnected(true);
+              void writeClassicDevice(apfcEnabled ? 'APFC:1\n' : 'APFC:0\n').catch(() => {});
+              setHwStatusText(
+                lang === 'ar'
+                  ? `متصل الآن بـ ${ev.name || device.name || 'HC-06'} (${device.address}) — بانتظار القراءات من Arduino`
+                  : `Connected to ${ev.name || device.name || 'HC-06'} (${device.address}) — waiting for Arduino data`
+              );
+            } else if (ev.state === 'disconnected' || ev.state === 'error') {
+              setConnectingMac(null);
+              setHwConnected(false);
+              setActiveMac(null);
+              setSource('simulator');
+              setHwStatusText(
+                lang === 'ar'
+                  ? `تعذر أو انقطع الاتصال بـ HC-06: ${ev.message || 'تأكد أن HC-06 مش متوصل بجهاز تاني وإن الـ Pair صحيح.'}`
+                  : `HC-06 ${ev.state}: ${ev.message || 'Make sure HC-06 is powered and not connected to another phone.'}`
+              );
+            }
           }
         );
-        setHistory([]);
-        setSessionWh(0);
-        lastWaveRef.current = null;
-        setSource('hc06');
-        setActiveMac(device.address);
-        setHwConnected(true);
-        void writeClassicDevice(apfcEnabled ? 'APFC:1\n' : 'APFC:0\n').catch(() => {});
-        setHwStatusText(
-          lang === 'ar'
-            ? `متصل مباشرة بـ ${device.name || 'HC-06'} (${device.address})`
-            : `Connected to ${device.name || 'HC-06'} (${device.address})`
-        );
       } catch (err) {
+        setConnectingMac(null);
         const msg = err instanceof Error ? err.message : String(err);
         setHwStatusText(
-          lang === 'ar' ? `فشل الاتصال بـ HC-06: ${msg}` : `HC-06 connection failed: ${msg}`
+          lang === 'ar'
+            ? `فشل الاتصال بـ HC-06: ${msg}`
+            : `HC-06 connection failed: ${msg}`
         );
       }
     },
-    [disconnectHardware, handleIncomingLine, lang]
+    [disconnectHardware, handleIncomingLine, stopHC06Scan, apfcEnabled, lang]
   );
 
   // Real Web Serial (USB/OTG) connect
@@ -1249,9 +1385,12 @@ export default function App() {
             source={source}
             hwConnected={hwConnected}
             hwStatusText={hwStatusText}
+            btStatus={btStatus}
             pairedDevices={pairedDevices}
             loadingDevices={loadingDevices}
+            scanningBT={scanningBT}
             activeMac={activeMac}
+            connectingMac={connectingMac}
             simConfig={simConfig}
             onUpdateSim={(patch) => {
               if (patch.autoCorrection !== undefined) {
@@ -1267,6 +1406,9 @@ export default function App() {
               }
             }}
             onRefreshHC06={refreshHC06Devices}
+            onScanHC06={scanHC06Devices}
+            onStopScanHC06={stopHC06Scan}
+            onOpenBTSettings={openBTSettings}
             onConnectHC06={connectHC06Device}
             onConnectSerial={connectSerial}
             onConnectBLE={connectBLE}
